@@ -1323,6 +1323,16 @@ def check_gold_frequent_signal():
             print(f"[GOLD FREQ] Duplicado detectado, omitiendo envio")
             return
 
+        # === DEBUG TEMPORAL: capturar datos crudos exactos de esta señal ===
+        print(f"[GOLD DEBUG] ===== SEÑAL {signal} a punto de enviarse =====")
+        print(f"[GOLD DEBUG] now()={datetime.now().isoformat()}")
+        print(f"[GOLD DEBUG] price usado (entry)={price}")
+        print(f"[GOLD DEBUG] df_m1 ultimas 5 velas:\n{df_m1[['time','close']].tail(5).to_string()}")
+        print(f"[GOLD DEBUG] df_h1 ultimas 3 velas:\n{df_h1[['time','close']].tail(3).to_string()}")
+        print(f"[GOLD DEBUG] adx={adx} h1_bull={h1_bull} h1_bear={h1_bear} rsi={rsi}")
+        print(f"[GOLD DEBUG] ================================================")
+        # === FIN DEBUG TEMPORAL ===
+
         emoji = "🟢" if signal == "BUY" else "🔴"
         msg = (f"{emoji} <b>SEÑAL RÁPIDA — {signal}</b>\n"
                f"━━━━━━━━━━━━━━━━━━━━\n"
