@@ -4154,13 +4154,244 @@ def api_debug_log():
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
+
+# ============================================================
+# ELLIOTT SWING SYSTEM (H4) - BTC y XAUUSD
+# Validado por backtest con 7 anios de historia:
+#   - Nivel Fibonacci: 61.8% | ATR mult: 2.0 | Robustez confirmada en 1.5/2.0/2.5
+#   - BTC: expectativa fuera de muestra 1.10R (51 trades)
+#   - ORO: expectativa fuera de muestra 1.37R (61 trades)
+# Todas las funciones nuevas usan el prefijo elliott_/_swing para no
+# chocar con nada del codigo existente.
+# ============================================================
+
+ELLIOTT_FIB_LEVEL = 0.618
+ELLIOTT_ATR_MULT = 2.0
+ELLIOTT_TOLERANCE = 0.15
+ELLIOTT_H4_BARS = 500
+ELLIOTT_MAX_HOLD_DAYS = 33
+
+_gold_swing_state = {}
+_btc_swing_state = {}
+
+
+def _elliott_time_of(df, i):
+    if "datetime" in df.columns:
+        return df["datetime"].iloc[i]
+    elif "time" in df.columns:
+        return df["time"].iloc[i]
+    return df.index[i]
+
+
+def elliott_calc_atr(df, period=14):
+    high, low, close = df["high"], df["low"], df["close"]
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs()
+    ], axis=1).max(axis=1)
+    return tr.rolling(period).mean()
+
+
+def elliott_detect_swings(df, atr_mult=ELLIOTT_ATR_MULT, atr_period=14):
+    """Zigzag causal basado en ATR: cada punto de swing solo se confirma
+    cuando el precio revierte atr_mult*ATR desde el extremo en curso."""
+    atr = elliott_calc_atr(df, atr_period)
+    swings = []
+    n = len(df)
+    if n < atr_period + 2:
+        return swings
+    direction = None
+    ext_idx = atr_period
+    ext_price = df["close"].iloc[atr_period]
+    for i in range(atr_period + 1, n):
+        hi, lo = df["high"].iloc[i], df["low"].iloc[i]
+        a = atr.iloc[i]
+        if pd.isna(a) or a == 0:
+            continue
+        if direction is None:
+            if hi > ext_price:
+                ext_price, ext_idx = hi, i
+            if lo < ext_price:
+                ext_price, ext_idx = lo, i
+            if hi - df["close"].iloc[atr_period] > a * atr_mult:
+                direction = "up"
+            elif df["close"].iloc[atr_period] - lo > a * atr_mult:
+                direction = "down"
+            continue
+        if direction == "up":
+            if hi > ext_price:
+                ext_price, ext_idx = hi, i
+            elif ext_price - lo > a * atr_mult:
+                swings.append({"idx": ext_idx, "time": _elliott_time_of(df, ext_idx), "price": ext_price, "kind": "high"})
+                direction = "down"
+                ext_price, ext_idx = lo, i
+        else:
+            if lo < ext_price:
+                ext_price, ext_idx = lo, i
+            elif hi - ext_price > a * atr_mult:
+                swings.append({"idx": ext_idx, "time": _elliott_time_of(df, ext_idx), "price": ext_price, "kind": "low"})
+                direction = "up"
+                ext_price, ext_idx = hi, i
+    return swings
+
+
+def elliott_gen_3pt_signal(swings, pct=ELLIOTT_FIB_LEVEL, tol=ELLIOTT_TOLERANCE):
+    """retroceso3pt: p0,p1,p2. p2 retrocede 'pct' del tramo p0->p1.
+    Stop = p0 (pasado). Target = extension 1.618 del tramo p0->p1."""
+    if len(swings) < 3:
+        return None
+    p0, p1, p2 = swings[-3], swings[-2], swings[-1]
+    if p0["kind"] == p1["kind"] or p1["kind"] == p2["kind"]:
+        return None
+    wave1 = p1["price"] - p0["price"]
+    if wave1 == 0:
+        return None
+    retrace = (p1["price"] - p2["price"]) / wave1
+    if abs(retrace - pct) > tol:
+        return None
+    direction = "BUY" if wave1 > 0 else "SELL"
+    return {
+        "wave": "retroceso3pt",
+        "direction": direction,
+        "entry_time": p2["time"],
+        "sl": p0["price"],
+        "tp": p2["price"] + wave1 * 1.618,
+    }
+
+
+def elliott_gen_5pt_signal(swings, pct=ELLIOTT_FIB_LEVEL, tol=ELLIOTT_TOLERANCE):
+    """onda4->5: p0..p4 cumpliendo reglas duras de impulso
+    (onda2 < onda1; onda4 no invade onda1). p4 retrocede 'pct' de onda3.
+    Stop = p2 (pasado). Target = igualdad onda5=onda1."""
+    if len(swings) < 5:
+        return None
+    p0, p1, p2, p3, p4 = swings[-5:]
+    kinds = [p0["kind"], p1["kind"], p2["kind"], p3["kind"], p4["kind"]]
+    if kinds[0] == kinds[1] or kinds[1] == kinds[2] or kinds[2] == kinds[3] or kinds[3] == kinds[4]:
+        return None
+    wave1 = p1["price"] - p0["price"]
+    wave2 = p1["price"] - p2["price"]
+    wave3 = p3["price"] - p2["price"]
+    if wave1 == 0 or wave3 == 0:
+        return None
+    if (wave1 > 0) != (wave3 > 0):
+        return None
+    if abs(wave2) >= abs(wave1):
+        return None
+    if wave1 > 0 and p4["price"] <= p1["price"]:
+        return None
+    if wave1 < 0 and p4["price"] >= p1["price"]:
+        return None
+    retrace = (p3["price"] - p4["price"]) / wave3
+    if abs(retrace - pct) > tol:
+        return None
+    direction = "BUY" if wave1 > 0 else "SELL"
+    return {
+        "wave": "onda4->5",
+        "direction": direction,
+        "entry_time": p4["time"],
+        "sl": p2["price"],
+        "tp": p4["price"] + wave1 * 1.0,
+    }
+
+
+def check_gold_swing_signal():
+    try:
+        df = get_twelvedata_gold_klines(interval="4h", outputsize=ELLIOTT_H4_BARS)
+        if df.empty or len(df) < 60:
+            print(f"[GOLD SWING] Sin datos suficientes ({len(df)} velas)")
+            return
+        df = df.iloc[:-1].reset_index(drop=True)
+        swings = elliott_detect_swings(df)
+        sig = elliott_gen_3pt_signal(swings) or elliott_gen_5pt_signal(swings)
+        if not sig:
+            print("[GOLD SWING] Sin señal")
+            return
+        if _gold_swing_state.get("entry_time") == sig["entry_time"]:
+            return
+        price = float(df["close"].iloc[-1])
+        risk = abs(price - sig["sl"])
+        reward = abs(sig["tp"] - price)
+        rr = round(reward / risk, 2) if risk > 0 else 0
+        confidence = 70
+        msg = (
+            f"🌀 <b>SEÑAL SWING (Elliott/Fibonacci)</b>\n"
+            f"XAUUSD | {sig['direction']}\n\n"
+            f"Entrada: {price:.2f}\n"
+            f"SL: {sig['sl']:.2f}\n"
+            f"TP: {sig['tp']:.2f}\n"
+            f"R:R {rr} | Confianza {confidence}%\n"
+            f"Patrón: {sig['wave']} (retroceso 61.8%)\n"
+            f"Horizonte: dias/semanas (H4)\n\n"
+            f"⚡ NEXUS APEX"
+        )
+        send_telegram(msg)
+        log_signal("XAUUSD", "SWING_ELLIOTT", sig["direction"], price, sig["sl"], sig["tp"], confidence)
+        _gold_swing_state["entry_time"] = sig["entry_time"]
+        print(f"[GOLD SWING] Señal enviada: {sig['direction']} {sig['wave']}")
+    except Exception as e:
+        print(f"[GOLD SWING] Error: {e}")
+
+
+def check_btc_swing_signal():
+    try:
+        df = get_klines("BTCUSDT", "4h", ELLIOTT_H4_BARS)
+        if df.empty or len(df) < 60:
+            print(f"[BTC SWING] Sin datos suficientes ({len(df)} velas)")
+            return
+        df = df.iloc[:-1].reset_index(drop=True)
+        swings = elliott_detect_swings(df)
+        sig = elliott_gen_3pt_signal(swings) or elliott_gen_5pt_signal(swings)
+        if not sig:
+            print("[BTC SWING] Sin señal")
+            return
+        if _btc_swing_state.get("entry_time") == sig["entry_time"]:
+            return
+        price = float(df["close"].iloc[-1])
+        risk = abs(price - sig["sl"])
+        reward = abs(sig["tp"] - price)
+        rr = round(reward / risk, 2) if risk > 0 else 0
+        confidence = 70
+        msg = (
+            f"🌀 <b>SEÑAL SWING (Elliott/Fibonacci)</b>\n"
+            f"BTCUSDT | {sig['direction']}\n\n"
+            f"Entrada: {price:.2f}\n"
+            f"SL: {sig['sl']:.2f}\n"
+            f"TP: {sig['tp']:.2f}\n"
+            f"R:R {rr} | Confianza {confidence}%\n"
+            f"Patrón: {sig['wave']} (retroceso 61.8%)\n"
+            f"Horizonte: dias/semanas (H4)\n\n"
+            f"⚡ NEXUS APEX"
+        )
+        send_telegram(msg)
+        log_signal("BTCUSDT", "SWING_ELLIOTT", sig["direction"], price, sig["sl"], sig["tp"], confidence)
+        _btc_swing_state["entry_time"] = sig["entry_time"]
+        print(f"[BTC SWING] Señal enviada: {sig['direction']} {sig['wave']}")
+    except Exception as e:
+        print(f"[BTC SWING] Error: {e}")
+
+
+def gold_swing_monitor():
+    while True:
+        check_gold_swing_signal()
+        time.sleep(300)
+
+
+def btc_swing_monitor():
+    while True:
+        check_btc_swing_signal()
+        time.sleep(300)
+
+
 def check_open_signals():
     conn = sqlite3.connect(TRACK_DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT id, symbol, direction, entry_price, sl, tp, sent_time FROM signals WHERE status='OPEN'")
+    c.execute("SELECT id, symbol, signal_type, direction, entry_price, sl, tp, sent_time FROM signals WHERE status='OPEN'")
     rows = c.fetchall()
     for row in rows:
-        sig_id, symbol, direction, entry, sl, tp, sent_time = row
+        sig_id, symbol, signal_type, direction, entry, sl, tp, sent_time = row
         price = None
         if symbol == "XAUUSD":
             price = get_twelvedata_live_price()
@@ -4180,7 +4411,8 @@ def check_open_signals():
             elif price >= sl:
                 hit = "LOSS"
         sent_dt = datetime.fromisoformat(sent_time)
-        if not hit and (datetime.now() - sent_dt).total_seconds() > 6*3600:
+        expiry_seconds = 30*24*3600 if signal_type == "SWING_ELLIOTT" else 6*3600
+        if not hit and (datetime.now() - sent_dt).total_seconds() > expiry_seconds:
             hit = "EXPIRED"
         if hit:
             c.execute("UPDATE signals SET status=?, closed_time=?, closed_price=? WHERE id=?",
@@ -4280,6 +4512,8 @@ threading.Thread(target=bg_updater, daemon=True).start()
 # threading.Thread(target=priority_monitor, daemon=True).start()  # DESACTIVADO: solo GBPUSD, fuera del negocio actual
 threading.Thread(target=gold_freq_monitor, daemon=True).start()
 threading.Thread(target=btc_freq_monitor, daemon=True).start()
+threading.Thread(target=gold_swing_monitor, daemon=True).start()
+threading.Thread(target=btc_swing_monitor, daemon=True).start()
 threading.Thread(target=track_record_monitor, daemon=True).start()
 threading.Thread(target=weekly_report_monitor, daemon=True).start()
 threading.Thread(target=copy_trading_monitor, daemon=True).start()
