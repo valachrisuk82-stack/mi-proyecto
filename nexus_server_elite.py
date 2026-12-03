@@ -1138,7 +1138,7 @@ def get_twelvedata_live_price():
     try:
         r = requests.get(
             "https://api.twelvedata.com/price",
-            params={"symbol": "XAU/USD", "apikey": TWELVEDATA_API_KEY},
+            params={"symbol": "XAU/USD", "timezone": "UTC", "apikey": TWELVEDATA_API_KEY},
             timeout=5
         )
         d = r.json()
@@ -1156,7 +1156,7 @@ def get_twelvedata_gold_klines(interval="1min", outputsize=60):
     try:
         r = requests.get(
             "https://api.twelvedata.com/time_series",
-            params={"symbol": "XAU/USD", "interval": interval, "outputsize": outputsize, "apikey": TWELVEDATA_API_KEY},
+            params={"symbol": "XAU/USD", "interval": interval, "outputsize": outputsize, "timezone": "UTC", "apikey": TWELVEDATA_API_KEY},
             timeout=8
         )
         d = r.json()
