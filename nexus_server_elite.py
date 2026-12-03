@@ -1324,13 +1324,17 @@ def check_gold_frequent_signal():
             return
 
         # === DEBUG TEMPORAL: capturar datos crudos exactos de esta señal ===
-        print(f"[GOLD DEBUG] ===== SEÑAL {signal} a punto de enviarse =====")
-        print(f"[GOLD DEBUG] now()={datetime.now().isoformat()}")
-        print(f"[GOLD DEBUG] price usado (entry)={price}")
-        print(f"[GOLD DEBUG] df_m1 ultimas 5 velas:\n{df_m1[['time','close']].tail(5).to_string()}")
-        print(f"[GOLD DEBUG] df_h1 ultimas 3 velas:\n{df_h1[['time','close']].tail(3).to_string()}")
-        print(f"[GOLD DEBUG] adx={adx} h1_bull={h1_bull} h1_bear={h1_bear} rsi={rsi}")
-        print(f"[GOLD DEBUG] ================================================")
+        try:
+            print(f"[GOLD DEBUG] ===== SEÑAL {signal} a punto de enviarse =====")
+            print(f"[GOLD DEBUG] now()={datetime.now().isoformat()}")
+            print(f"[GOLD DEBUG] price usado (entry)={price}")
+            print(f"[GOLD DEBUG] df_m1 ultimas 5 velas:\n{df_m1[['time','close']].tail(5).to_string()}")
+            print(f"[GOLD DEBUG] df_h1 ultimas 3 velas:\n{df_h1[['time','close']].tail(3).to_string()}")
+            print(f"[GOLD DEBUG] adx={adx} h1_bull={h1_bull} h1_bear={h1_bear} rsi={rsi}")
+            print(f"[GOLD DEBUG] ================================================")
+            save_debug_log("XAUUSD", signal, price, df_m1, df_h1, adx, h1_bull, h1_bear, rsi)
+        except Exception as _debug_e:
+            print(f"[GOLD DEBUG ERROR] {_debug_e}")
         # === FIN DEBUG TEMPORAL ===
 
         emoji = "🟢" if signal == "BUY" else "🔴"
@@ -1452,6 +1456,7 @@ def check_btc_frequent_signal():
             print(f"[BTC DEBUG] df_h1 ultimas 3 velas:\n{df_h1.tail(3).to_string()}")
             print(f"[BTC DEBUG] adx={adx} h1_bull={h1_bull} h1_bear={h1_bear} rsi={rsi}")
             print(f"[BTC DEBUG] ================================================")
+            save_debug_log("BTCUSDT", signal, price, df_m1, df_h1, adx, h1_bull, h1_bear, rsi)
         except Exception as _debug_e:
             print(f"[BTC DEBUG ERROR] {_debug_e}")
         # === FIN DEBUG TEMPORAL ===
@@ -4088,6 +4093,66 @@ def log_signal(symbol, signal_type, direction, entry, sl, tp, confidence):
         print(f"[TRACK] Señal registrada: {symbol} {direction} @ {entry}")
     except Exception as e:
         print(f"[TRACK LOG ERROR] {e}")
+
+def init_debug_log_db():
+    """Tabla temporal para el debug de señales GOLD/BTC -- persiste
+    entre reinicios, a diferencia de los logs de consola de Railway."""
+    conn = sqlite3.connect(TRACK_DB_PATH)
+    c = conn.cursor()
+    c.execute("""CREATE TABLE IF NOT EXISTS debug_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        symbol TEXT,
+        signal TEXT,
+        price REAL,
+        logged_at TEXT,
+        m1_tail TEXT,
+        h1_tail TEXT,
+        adx REAL,
+        h1_bull INTEGER,
+        h1_bear INTEGER,
+        rsi REAL
+    )""")
+    conn.commit()
+    conn.close()
+
+def save_debug_log(symbol, signal, price, df_m1, df_h1, adx, h1_bull, h1_bear, rsi):
+    """Guarda una captura de debug en SQLite (persistente)."""
+    try:
+        init_debug_log_db()
+        m1_tail = df_m1.tail(5).to_json(orient="records", date_format="iso")
+        h1_tail = df_h1.tail(3).to_json(orient="records", date_format="iso")
+        conn = sqlite3.connect(TRACK_DB_PATH)
+        c = conn.cursor()
+        c.execute(
+            "INSERT INTO debug_log (symbol, signal, price, logged_at, m1_tail, h1_tail, adx, h1_bull, h1_bear, rsi) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (symbol, signal, float(price), datetime.now().isoformat(), m1_tail, h1_tail,
+             float(adx) if adx is not None else None, int(bool(h1_bull)), int(bool(h1_bear)),
+             float(rsi) if rsi is not None else None)
+        )
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[SAVE DEBUG LOG ERROR] {e}")
+
+@app.route("/api/debug_log")
+def api_debug_log():
+    limit = min(int(request.args.get("limit", 50)), 500)
+    symbol_filter = request.args.get("symbol")
+    try:
+        init_debug_log_db()
+        conn = sqlite3.connect(TRACK_DB_PATH)
+        c = conn.cursor()
+        if symbol_filter:
+            c.execute("SELECT symbol, signal, price, logged_at, m1_tail, h1_tail, adx, h1_bull, h1_bear, rsi FROM debug_log WHERE symbol=? ORDER BY id DESC LIMIT ?", (symbol_filter, limit))
+        else:
+            c.execute("SELECT symbol, signal, price, logged_at, m1_tail, h1_tail, adx, h1_bull, h1_bear, rsi FROM debug_log ORDER BY id DESC LIMIT ?", (limit,))
+        rows = c.fetchall()
+        conn.close()
+        cols = ["symbol","signal","price","logged_at","m1_tail","h1_tail","adx","h1_bull","h1_bear","rsi"]
+        entries = [dict(zip(cols, r)) for r in rows]
+        return jsonify({"ok": True, "count": len(entries), "entries": entries})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
 
 def check_open_signals():
     conn = sqlite3.connect(TRACK_DB_PATH)
