@@ -4421,15 +4421,20 @@ def check_open_signals():
     conn.commit()
     conn.close()
 
-def get_weekly_stats(symbol_filter=None):
+def get_weekly_stats(symbol_filter=None, signal_type_filter="RAPIDA"):
     from datetime import timedelta
     conn = sqlite3.connect(TRACK_DB_PATH)
     c = conn.cursor()
     week_ago = (datetime.now() - timedelta(days=7)).isoformat()
+    query = "SELECT symbol, status FROM signals WHERE sent_time >= ? AND status IN ('WIN','LOSS')"
+    params = [week_ago]
     if symbol_filter:
-        c.execute("SELECT symbol, status FROM signals WHERE sent_time >= ? AND symbol = ? AND status IN ('WIN','LOSS')", (week_ago, symbol_filter))
-    else:
-        c.execute("SELECT symbol, status FROM signals WHERE sent_time >= ? AND status IN ('WIN','LOSS')", (week_ago,))
+        query += " AND symbol = ?"
+        params.append(symbol_filter)
+    if signal_type_filter:
+        query += " AND signal_type = ?"
+        params.append(signal_type_filter)
+    c.execute(query, tuple(params))
     rows = c.fetchall()
     conn.close()
     stats = {}
@@ -4494,9 +4499,13 @@ def track_record_monitor():
 @app.route("/api/track_record")
 def api_track_record():
     limit = min(int(request.args.get("limit", 100)), 5000)
+    type_filter = request.args.get("signal_type")
     conn = sqlite3.connect(TRACK_DB_PATH)
     c = conn.cursor()
-    c.execute("SELECT symbol, signal_type, direction, entry_price, sl, tp, confidence, sent_time, status, closed_time, closed_price FROM signals ORDER BY id DESC LIMIT ?", (limit,))
+    if type_filter:
+        c.execute("SELECT symbol, signal_type, direction, entry_price, sl, tp, confidence, sent_time, status, closed_time, closed_price FROM signals WHERE signal_type=? ORDER BY id DESC LIMIT ?", (type_filter, limit))
+    else:
+        c.execute("SELECT symbol, signal_type, direction, entry_price, sl, tp, confidence, sent_time, status, closed_time, closed_price FROM signals ORDER BY id DESC LIMIT ?", (limit,))
     rows = c.fetchall()
     conn.close()
     cols = ["symbol","signal_type","direction","entry_price","sl","tp","confidence","sent_time","status","closed_time","closed_price"]
@@ -4505,7 +4514,19 @@ def api_track_record():
     losses = sum(1 for s in signals if s["status"] == "LOSS")
     total_closed = wins + losses
     win_rate = round(wins / total_closed * 100, 1) if total_closed > 0 else 0
-    return jsonify({"ok": True, "win_rate": win_rate, "wins": wins, "losses": losses, "total_closed": total_closed, "signals": signals})
+    by_type = {}
+    for s in signals:
+        t = s["signal_type"] or "UNKNOWN"
+        d = by_type.setdefault(t, {"wins": 0, "losses": 0})
+        if s["status"] == "WIN":
+            d["wins"] += 1
+        elif s["status"] == "LOSS":
+            d["losses"] += 1
+    for t, d in by_type.items():
+        tot = d["wins"] + d["losses"]
+        d["total_closed"] = tot
+        d["win_rate"] = round(d["wins"] / tot * 100, 1) if tot > 0 else 0
+    return jsonify({"ok": True, "win_rate": win_rate, "wins": wins, "losses": losses, "total_closed": total_closed, "by_type": by_type, "signals": signals})
 
 threading.Thread(target=update_all, daemon=True).start()
 threading.Thread(target=bg_updater, daemon=True).start()
