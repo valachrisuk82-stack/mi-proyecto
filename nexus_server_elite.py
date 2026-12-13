@@ -4165,7 +4165,8 @@ def api_debug_log():
 # chocar con nada del codigo existente.
 # ============================================================
 
-ELLIOTT_FIB_LEVEL = 0.618
+ELLIOTT_FIB_LEVEL_3PT = 0.618  # validado independientemente (backtest in/out-of-sample)
+ELLIOTT_FIB_LEVEL_5PT = 0.618  # validado independientemente (backtest in/out-of-sample)
 ELLIOTT_ATR_MULT = 2.0
 ELLIOTT_TOLERANCE = 0.15
 ELLIOTT_H4_BARS = 500
@@ -4237,7 +4238,7 @@ def elliott_detect_swings(df, atr_mult=ELLIOTT_ATR_MULT, atr_period=14):
     return swings
 
 
-def elliott_gen_3pt_signal(swings, pct=ELLIOTT_FIB_LEVEL, tol=ELLIOTT_TOLERANCE):
+def elliott_gen_3pt_signal(swings, pct=ELLIOTT_FIB_LEVEL_3PT, tol=ELLIOTT_TOLERANCE):
     """retroceso3pt: p0,p1,p2. p2 retrocede 'pct' del tramo p0->p1.
     Stop = p0 (pasado). Target = extension 1.618 del tramo p0->p1."""
     if len(swings) < 3:
@@ -4261,7 +4262,7 @@ def elliott_gen_3pt_signal(swings, pct=ELLIOTT_FIB_LEVEL, tol=ELLIOTT_TOLERANCE)
     }
 
 
-def elliott_gen_5pt_signal(swings, pct=ELLIOTT_FIB_LEVEL, tol=ELLIOTT_TOLERANCE):
+def elliott_gen_5pt_signal(swings, pct=ELLIOTT_FIB_LEVEL_5PT, tol=ELLIOTT_TOLERANCE):
     """onda4->5: p0..p4 cumpliendo reglas duras de impulso
     (onda2 < onda1; onda4 no invade onda1). p4 retrocede 'pct' de onda3.
     Stop = p2 (pasado). Target = igualdad onda5=onda1."""
